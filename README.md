@@ -2,17 +2,17 @@
 
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template/kan-boards?referralCode=sLjDXb&utm_medium=integration&utm_source=button&utm_campaign=kan-boards)
 
-[Kan](https://kan.bn/) is an open-source Trello alternative. It gives your team workspaces with boards, lists and cards, with labels, checklists, due dates, comments, attachments, an activity log, reusable board templates, public or private boards, and Trello import. This template runs Kan 0.6.0 on its own Postgres with a Railway bucket for files, creates your admin account on first boot and keeps sign-up invite-only.
+[Kan](https://kan.bn/) is an open-source Trello alternative. It gives your team workspaces with boards, lists and cards, with labels, checklists, due dates, comments, attachments, an activity log, reusable board templates, public or private boards, and Trello import. This template runs Kan 0.9.0 on its own Postgres with a Railway bucket for files, creates your admin account on first boot and keeps sign-up invite-only.
 
 ## About Hosting Kan
 
 The stack is two services and a bucket: Kan, Postgres and a Railway bucket.
 
-- **Upstream's images, pinned.** Kan runs the official `ghcr.io/kanbn/kan` web image at a fixed release (0.6.0). The wrapper ([source](https://github.com/two-workspaces/kan)) adds upstream's migration bundle to the same container, so database migrations run on every start with no separate migrate service.
+- **Upstream's images, pinned.** Kan runs the official `ghcr.io/kanbn/kan` web image at a fixed release (0.9.0). The wrapper ([source](https://github.com/two-workspaces/kan)) adds upstream's migration bundle to the same container, so database migrations run on every start with no separate migrate service.
 - **Admin on first boot, sign-up closed.** The admin account is created from `KAN_ADMIN_EMAIL` and the generated `KAN_ADMIN_PASSWORD`. Public sign-up is off, so only people you invite can create an account.
 - **Attachments in a Railway bucket.** Card attachments go straight from the browser to the bucket through short-lived signed URLs, and the bucket is set up on boot to accept uploads from your Kan domain. Nothing is stored on the Kan container.
 - **No email needed.** Sign-in is email and password, and you can add teammates with an invite link (below). Kan never needs to send an email to work.
-- **Small footprint.** Kan idles at about 200 MB of RAM and Postgres at about 70 MB.
+- **Small footprint.** Kan uses about 350 MB of RAM and Postgres about 70 MB.
 
 ## Common Use Cases
 
@@ -39,8 +39,9 @@ The stack is two services and a bucket: Kan, Postgres and a Railway bucket.
 
 **Adding teammates.** Sign-up only lets in emails with a pending invite. In your workspace's Members page:
 
-1. Invite the person by email. Without SMTP no email goes out, but the invite lets that address sign up.
+1. Invite the person by email. Without SMTP no email goes out (the page still says it was sent), but the invite lets that address sign up.
 2. Send them the workspace invite link from the same page. They open it, choose Sign up with the invited email, and land in your workspace.
+3. Open the board's options, choose **Manage members** and add them. Members only see boards they've been added to; workspace admins see all of them.
 
 To let anyone sign up, set `NEXT_PUBLIC_DISABLE_SIGN_UP` to `false` and redeploy.
 
@@ -53,6 +54,8 @@ To let anyone sign up, set `NEXT_PUBLIC_DISABLE_SIGN_UP` to `false` and redeploy
 **Custom domains.** Add the domain to the Kan service in Railway, then set `NEXT_PUBLIC_BASE_URL` to `https://your.domain` and redeploy. The bucket is set up to accept uploads from the new domain on that boot.
 
 **Upgrading.** Bump the version in both `FROM` lines of the Dockerfile in your fork and redeploy. Migrations run on start, so back up Postgres first. Kan is pre-1.0, so read the [release notes](https://github.com/kanbn/kan/releases) before you upgrade.
+
+Coming from 0.6: 0.9 changes the REST API under `/api/v1` (updates use `PATCH` instead of `PUT`, lists come back under `results`, webhook fields are renamed), so check your scripts, webhooks and API clients. With generic OIDC, change the redirect URL at your provider to `https://your.domain/api/auth/callback/oidc`. People who are already in a workspace keep access to its boards; new members have to be added to each board. Reload any open Kan tabs.
 
 **Back up.** Boards, cards and users are in Postgres; attachments are in the bucket. Use Railway's volume backups or `pg_dump` for the database.
 

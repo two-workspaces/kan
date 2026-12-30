@@ -1,4 +1,5 @@
 const { spawn } = require("child_process");
+const net = require("net");
 const { Pool } = require("pg");
 const { drizzle } = require("drizzle-orm/node-postgres");
 const { migrate } = require("drizzle-orm/node-postgres/migrator");
@@ -18,13 +19,16 @@ async function waitFor(fn, tries, what) {
 
 // First boot: sign the admin up through Kan's own API on a side port, with
 // sign-up switched on for that process only. Railway's healthcheck hits PORT,
-// so the public URL isn't live until the real server starts.
+// so the public URL isn't live until the real server starts. Kan's bootstrap
+// starts its API as a second process, so this one runs in its own process group
+// and the whole group is stopped: a leftover API would keep running unseen.
 async function createAdmin() {
   const port = "3999";
   const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, ["/app/bootstrap.cjs"], {
-    env: { ...env, PORT: port, HOSTNAME: "127.0.0.1", NEXT_PUBLIC_DISABLE_SIGN_UP: "false" },
+    env: { ...env, PORT: port, API_PORT: "3998", HOSTNAME: "127.0.0.1", NEXT_PUBLIC_DISABLE_SIGN_UP: "false" },
     stdio: "ignore",
+    detached: true,
   });
   try {
     await waitFor(() => fetch(`${base}/api/auth/ok`).then((r) => { if (!r.ok) throw new Error(r.status); }), 60, "temporary server");
@@ -35,8 +39,9 @@ async function createAdmin() {
     });
     log(r.ok ? `admin ${env.KAN_ADMIN_EMAIL} created` : `admin sign-up failed: ${r.status} ${await r.text()}`);
   } finally {
-    child.kill();
-    await new Promise((r) => (child.exitCode !== null ? r() : child.once("exit", r)));
+    const gone = new Promise((r) => (child.exitCode !== null || child.signalCode !== null ? r() : child.once("exit", r)));
+    try { process.kill(-child.pid, "SIGKILL"); } catch {}
+    await gone;
   }
 }
 
@@ -55,6 +60,36 @@ async function allowBrowserUploads() {
   log(`browser uploads allowed on bucket ${bucket}`);
 }
 
+// Kan withdraws an invite when its email can't be sent, and with sign-up closed
+// only invited people can join. Without SMTP settings, hand Kan a mail server on
+// the loopback address that accepts and drops everything, so invites are kept
+// and people join through the workspace invite link.
+async function acceptMailWithoutSmtp() {
+  if (env.SMTP_HOST) return;
+  const server = net.createServer((sock) => {
+    let buf = "", data = false;
+    const say = (line) => sock.write(`${line}\r\n`);
+    sock.setEncoding("latin1");
+    sock.on("error", () => {});
+    sock.on("data", (chunk) => {
+      buf += chunk;
+      for (let end; (end = buf.indexOf("\r\n")) >= 0; ) {
+        const line = buf.slice(0, end);
+        buf = buf.slice(end + 2);
+        if (data) { if (line === ".") { data = false; say("250 dropped"); } continue; }
+        const verb = line.slice(0, 4).toUpperCase();
+        if (verb === "DATA") { data = true; say("354 go ahead"); }
+        else if (verb === "QUIT") { say("221 bye"); sock.end(); }
+        else say("250 ok");
+      }
+    });
+    say("220 localhost");
+  });
+  await new Promise((ok, fail) => server.once("error", fail).listen(0, "127.0.0.1", ok));
+  Object.assign(env, { SMTP_HOST: "127.0.0.1", SMTP_PORT: String(server.address().port), SMTP_SECURE: "false" });
+  log("no SMTP_HOST set: emails are dropped, invite people with the workspace invite link");
+}
+
 (async () => {
   const pool = new Pool({ connectionString: env.POSTGRES_URL });
   await waitFor(() => pool.query("select 1"), 60, "postgres");
@@ -65,6 +100,8 @@ async function allowBrowserUploads() {
 
   if (rows[0].n === 0 && env.KAN_ADMIN_EMAIL && env.KAN_ADMIN_PASSWORD) await createAdmin();
   await allowBrowserUploads().catch((e) => log(`could not set bucket CORS: ${e.message}`));
+
+  await acceptMailWithoutSmtp().catch((e) => log(`no mail sink: ${e.message}`));
 
   require("/app/bootstrap.cjs");
 })().catch((e) => {
